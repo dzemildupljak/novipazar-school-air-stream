@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="sr-Latn"><head><meta charset="utf-8"><title>Projekat 2: dizajn</title><style>
+@page { size: A4; margin: 18mm; }
+body { font: 11pt/1.5 'DejaVu Sans', Arial, sans-serif; color: #1a1a1a; max-width: 46em; margin: 2em auto; padding: 0 1em; }
+h1 { font-size: 18pt; line-height: 1.25; } h2 { font-size: 13.5pt; border-bottom: 1px solid #bbb; margin-top: 1.6em; }
+h3 { font-size: 11.5pt; } h2, h3 { break-after: avoid; }
+table { border-collapse: collapse; width: 100%; margin: .8em 0; } tr, pre { break-inside: avoid; }
+th, td { border: 1px solid #bbb; padding: 4px 8px; text-align: left; vertical-align: top; } th { background: #f0f0f0; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: .9em; }
+pre { background: #f5f5f5; padding: 10px; overflow-x: auto; white-space: pre; font-size: 9pt; }
+@media print { body { margin: 0; max-width: none; padding: 0; } }
+</style></head>
+<body>
+<h1>Projekat 2: Analiza saobraćaja i zagađenja u Novom Pazaru u realnom vremenu</h1>
+<p>Sistemi za obradu i analizu velikih podataka, 2025/26. Predlog dizajna, 9. decembar 2026.</p>
+<p>Student: Džemil Dupljak</p>
+<h2>1. Cilj</h2>
+<p>Simulirati saobraćaj u Novom Pazaru pomoću SUMO simulatora, slati podatke o vozilima na Apache Kafka i obrađivati ih u realnom vremenu na dva načina, pomoću Spark Structured Streaming i Apache Flink, a zatim uporediti njihove performanse.</p>
+<p>Aplikacije odgovaraju na dva pitanja, po vremenskim prozorima:</p>
+<ul>
+<li>Kako se menja zagađenje (CO2, CO, HC, NOx, PMx) i buka u okolini izabranih objekata?</li>
+<li>Koje ulice i oblasti imaju najviše vozila?</li>
+</ul>
+<h2>2. Podaci</h2>
+<h3>2.1 Simulacija</h3>
+<p>Mreža puteva preuzima se iz OpenStreetMap-a i pretvara u SUMO mrežu alatom <code>netconvert</code>, uz zadržavanje naziva ulica. Saobraćajna potražnja generiše se alatom <code>randomTrips.py</code>, sa jutarnjim i popodnevnim špicem. Vozila su automobili, autobusi i kamioni.</p>
+<p>Dva scenarija:</p>
+<ul>
+<li><strong>običan radni dan</strong></li>
+<li><strong>letnji dan</strong>, sa povećanim saobraćajem zbog dolaska dijaspore</li>
+</ul>
+<p>Simulacija daje <code>emission-output</code> i <code>fcd-output</code>, sa korakom od jedne sekunde. Cilj je oko 1 GB podataka, što je po proceni oko 7 miliona zapisa. Trajanje simulacije i gustina saobraćaja podešavaju se dok se ta veličina ne dostigne.</p>
+<p>Saobraćaj je <strong>sintetički</strong>. Rezultati pokazuju rad sistema, a ne stvarno stanje u gradu.</p>
+<h3>2.2 Zapis o vozilu</h3>
+<p>Dva izlaza spajaju se po vremenu i identifikatoru vozila u jednu CSV datoteku.</p>
+<table><tr><th>Polje</th><th>Opis</th></tr>
+<tr><td><code>time</code></td><td>vreme simulacije pretvoreno u datum i sat</td></tr>
+<tr><td><code>vehicle_id</code>, <code>vehicle_type</code></td><td>vozilo</td></tr>
+<tr><td><code>lat</code>, <code>lon</code></td><td>položaj</td></tr>
+<tr><td><code>speed</code></td><td>brzina (m/s)</td></tr>
+<tr><td><code>edge_id</code>, <code>street</code></td><td>deonica i naziv ulice</td></tr>
+<tr><td><code>co2</code>, <code>co</code>, <code>hc</code>, <code>nox</code>, <code>pmx</code></td><td>emisija (mg/s)</td></tr>
+<tr><td><code>noise</code></td><td>buka (dB)</td></tr>
+</table>
+<h3>2.3 Prostorni entiteti</h3>
+<p>Iz OpenStreetMap-a se preuzimaju naziv, tip i položaj za: centar grada, Altun-alem džamiju, gradski park, Državni univerzitet, Internacionalni univerzitet, autobusku stanicu i mostove preko Raške. Čuvaju se u GeoJSON datoteci. Spisak se potvrđuje prema onome što postoji na mapi.</p>
+<h2>3. Arhitektura</h2>
+<pre> SUMO --&gt; XML --&gt; priprema --&gt; CSV
+                                |
+                           [producer]
+                                |
+                     Kafka: vehicle-data
+                        |               |
+        Spark Structured Streaming     Apache Flink
+                        |               |
+              Kafka: results-spark    results-flink
+                                |
+                     [consumer + Folium] --&gt; mapa (HTML)</pre>
+<p>Sve komponente pokreću se kao Docker kontejneri. Spark i Flink klaster ne rade istovremeno, da merenja ne bi uticala jedno na drugo.</p>
+<h3>Komponente</h3>
+<table><tr><th>Komponenta</th><th>Zadatak</th></tr>
+<tr><td><code>simulation/</code></td><td>mreža, potražnja, pokretanje SUMO-a, spajanje izlaza</td></tr>
+<tr><td><code>producer/</code></td><td>čita CSV slog po slog i šalje na Kafka, sa podesivom brzinom reprodukcije</td></tr>
+<tr><td><code>spark_app/</code></td><td>PySpark Structured Streaming aplikacija</td></tr>
+<tr><td><code>flink_app/</code></td><td>PyFlink aplikacija (Table API / SQL)</td></tr>
+<tr><td><code>map/</code></td><td>čita rezultate i pravi Folium mapu</td></tr>
+<tr><td><code>benchmark/</code></td><td>merenja i grafikoni</td></tr>
+</table>
+<p>PyFlink Table API i Spark DataFrame API izvršavaju se unutar JVM-a, bez Python funkcija po zapisu. Zato je poređenje ravnopravno, a obe aplikacije su na istom jeziku.</p>
+<h2>4. Obrada tokova</h2>
+<h3>4.1 Ulazni argumenti</h3>
+<table><tr><th>Argument</th><th>Značenje</th></tr>
+<tr><td><code>--window-type</code></td><td><code>tumbling</code> ili <code>sliding</code></td></tr>
+<tr><td><code>--window-size</code></td><td>dužina prozora u sekundama</td></tr>
+<tr><td><code>--slide</code></td><td>korak za <code>sliding</code> prozor</td></tr>
+<tr><td><code>--attributes</code></td><td>npr. <code>co2,nox,noise</code></td></tr>
+<tr><td><code>--radius-m</code></td><td>poluprečnik oko objekta, podrazumevano 100 m</td></tr>
+</table>
+<pre>spark-submit app.py --window-type sliding --window-size 300 --slide 60 \
+  --attributes co2,nox,noise --radius-m 100</pre>
+<h3>4.2 Rezultati po prozoru</h3>
+<p><strong>Zagađenje po objektu:</strong> zbir emisije (mg) i prosečna vrednost po zapisu za svaki izabrani gas. Buka se ne sabira i ne usrednjava direktno, jer je decibel logaritamska jedinica. Računa se energetski prosek: <code>10 * log10(avg(10^(L/10)))</code>.</p>
+<p><strong>Saobraćaj po ulici i po objektu:</strong> broj <strong>različitih</strong> vozila. Brojanje zapisa bi isto vozilo brojalo svake sekunde.</p>
+<p>Rezultati se šalju na Kafka kao JSON: vrsta rezultata, početak i kraj prozora, naziv objekta ili ulice, položaj i vrednosti.</p>
+<h3>4.3 Vreme i prozori</h3>
+<p>Prozori se računaju prema vremenu događaja (vreme iz simulacije), uz watermark za zakasnele zapise. Rezultat prozora šalje se kada se prozor zatvori. Producer na kraju šalje završni zapis sa kasnijim vremenom, da bi se zatvorili i poslednji prozori.</p>
+<p>Prostorno spajanje je spajanje toka sa malom statičkom tabelom objekata, uz haversine udaljenost.</p>
+<h2>5. Obrada grešaka</h2>
+<ul>
+<li>Neispravni argumenti (npr. <code>--slide</code> veći od prozora) prekidaju rad uz poruku.</li>
+<li>Neispravan zapis sa Kafke se preskače i broji.</li>
+<li>Deonice bez naziva prikazuju se pod identifikatorom deonice.</li>
+<li>Neaktivne Kafka particije ne smeju da zaustave watermark, pa se podešava vreme neaktivnosti.</li>
+</ul>
+<h2>6. Testiranje</h2>
+<ul>
+<li>Jedinični testovi za spajanje SUMO izlaza i za argumente.</li>
+<li>Mali ručno pripremljen tok sa poznatim rezultatom.</li>
+<li>Uporedna provera: Spark i Flink za isti ulaz i iste argumente moraju dati iste prozore, brojeve vozila i zbirove (uz toleranciju).</li>
+</ul>
+<h2>7. Analiza performansi</h2>
+<table><tr><th>Eksperiment</th><th>Vrednosti</th></tr>
+<tr><td>Sistem</td><td>Spark Structured Streaming, Flink</td></tr>
+<tr><td>Paralelizam</td><td>1, 2, 4</td></tr>
+<tr><td>Brzina slanja</td><td>npr. 5.000, 20.000 i maksimalan broj zapisa u sekundi</td></tr>
+<tr><td>Prozor</td><td>tumbling, sliding</td></tr>
+</table>
+<p>Meri se propusna moć (zapisa u sekundi), kašnjenje od slanja poslednjeg zapisa prozora do pojave rezultata, i zauzeće procesora i memorije. Testiranje se radi na računaru sa 16 logičkih jezgara i 23 GB memorije.</p>
+<h2>8. Plan rada</h2>
+<ol>
+<li>Mreža Novog Pazara i probna simulacija, provera na mapi</li>
+<li>Puna simulacija i priprema CSV datoteke</li>
+<li>Kafka i producer</li>
+<li>Spark aplikacija</li>
+<li>Flink aplikacija i uporedna provera</li>
+<li>Folium mapa</li>
+<li>Merenja, prezentacija i objavljivanje</li>
+</ol>
+<h2>9. Rizici</h2>
+<table><tr><th>Rizik</th><th>Mera</th></tr>
+<tr><td>Mapa Novog Pazara u OSM-u ima greške (smerovi, veze)</td><td>pregled mreže u <code>netedit</code> alatu i ručne ispravke</td></tr>
+<tr><td>Mali grad se zaguši pri velikoj gustini</td><td>duža simulacija umesto više vozila</td></tr>
+<tr><td>Spark i Flink različito zatvaraju prozore</td><td>ista vrednost watermark-a i uporedna provera</td></tr>
+<tr><td>Memorija pri brojanju različitih vozila u dugim prozorima</td><td>ograničiti dužinu prozora i pratiti stanje</td></tr>
+</table>
+<h2>10. Veza sa projektima 1 i 3</h2>
+<p>Projekat 1 analizira OSM podatke Srbije i Novog Pazara, a Projekat 3 predviđa ograničenje brzine i tip puta. Predviđena ograničenja iz Projekta 3 mogu se kasnije ubaciti u SUMO mrežu za puteve koji ih nemaju.</p>
+</body></html>
